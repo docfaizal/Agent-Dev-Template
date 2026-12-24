@@ -1,6 +1,6 @@
 # Agent Dev Template
 
-Start an Android app, Python utility, or both from this repository. Use **Use this template** on GitHub, then update the names and next task in STATUS.md.
+Start an Android app, Python utility, or both from this repository. Use **Use this template** on GitHub, then follow STATUS.md to name your project and record its first task.
 
 - **android/** contains a minimal Kotlin app. The **Android APK** workflow builds and lints it on Ubuntu with Gradle 8.13, JDK 17, AGP 8.13.2 and Android SDK 36.
 - **desktop/** contains a Python 3.12 CLI with no runtime dependencies. The **Python CLI** workflow tests the installed wheel on Windows and Ubuntu.
