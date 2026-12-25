@@ -25,17 +25,25 @@ if ($Repository -notmatch '^[\w.-]+/[\w.-]+$' -or $Repository.Split('/')[-1] -in
     throw 'Pass a GitHub repository in owner/name format.'
 }
 
-$runJson = gh run list -R $Repository --workflow $Workflow --commit $Commit --limit 30 --json databaseId,headSha
-if ($LASTEXITCODE) { throw "Could not list $Workflow runs for $Commit." }
-$runs = @($runJson | ConvertFrom-Json)
-$matches = @($runs | Where-Object { $_.headSha -ceq $Commit -and (-not $RunId -or $_.databaseId -eq $RunId) })
-if (-not $matches.Count) {
-    throw "No matching $Workflow run for $Commit. A path-filtered push may have skipped it."
+if ($RunId) {
+    $runIdentity = gh api "repos/$Repository/actions/runs/$RunId" --jq '{head_sha, path}'
+    if ($LASTEXITCODE) { throw "Could not read the identity of run $RunId." }
+    $identity = $runIdentity | ConvertFrom-Json
+    if ($identity.head_sha -cne $Commit -or $identity.path -cne ".github/workflows/$Workflow") {
+        throw "Run $RunId does not match $Workflow and $Commit."
+    }
+} else {
+    $runJson = gh run list -R $Repository --workflow $Workflow --commit $Commit --limit 30 --json databaseId,headSha
+    if ($LASTEXITCODE) { throw "Could not list $Workflow runs for $Commit." }
+    $runs = @($runJson | ConvertFrom-Json | Where-Object { $_.headSha -ceq $Commit })
+    if (-not $runs.Count) {
+        throw "No matching $Workflow run for $Commit. A path-filtered push may have skipped it."
+    }
+    if ($runs.Count -gt 1) {
+        throw "More than one run matches $Commit. Specify -RunId from: $($runs.databaseId -join ', ')."
+    }
+    $RunId = $runs[0].databaseId
 }
-if ($matches.Count -gt 1) {
-    throw "More than one run matches $Commit. Specify -RunId from: $($matches.databaseId -join ', ')."
-}
-$RunId = $matches[0].databaseId
 
 gh run watch $RunId -R $Repository --exit-status --interval 10
 $runData = gh run view $RunId -R $Repository --json headSha,status,conclusion,attempt,url,jobs
