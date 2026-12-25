@@ -105,8 +105,12 @@ foreach ($page in $pages) {
         $folder = if ($report) { $logs } else { Join-Path (Join-Path $OutputRoot $buildDir) $suffix }
         if ($artifact.name -notmatch '^[a-zA-Z0-9._-]+$') { throw 'Unexpected artifact name.' }
         $destination = Join-Path $folder $artifact.name
-        gh run download $RunId -R $Repository --name $artifact.name --dir $destination
-        if ($LASTEXITCODE) { throw "Download failed for $($artifact.name)." }
+        for ($downloadAttempt = 1; $downloadAttempt -le 3; $downloadAttempt++) {
+            gh run download $RunId -R $Repository --name $artifact.name --dir $destination
+            if (-not $LASTEXITCODE) { break }
+            if ($downloadAttempt -eq 3) { throw "Download failed for $($artifact.name)." }
+            Start-Sleep -Seconds (2 * $downloadAttempt)
+        }
         $downloadCount++
         Write-Output $destination
     }
