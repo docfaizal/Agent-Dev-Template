@@ -118,15 +118,17 @@ jobs:
           else
             variant=Debug
           fi
+          chmod +x ./gradlew
+          log="$RUNNER_TEMP/gradle-attempt.log"
           for attempt in 1 2; do
             if ./gradlew --build-cache --no-configuration-cache --console=plain --profile \
-              "assemble$variant" "test${variant}UnitTest" "lint$variant"; then
+              "assemble$variant" "test${variant}UnitTest" "lint$variant" 2>&1 | tee "$log"; then
               exit 0
             fi
-            if [[ "$attempt" -eq 2 ]]; then
+            if [[ "$attempt" -eq 2 ]] || ! grep -Eq 'status code (429|502|503|504)|Read timed out|Connection reset|UnknownHostException' "$log"; then
               exit 1
             fi
-            echo "Gradle attempt $attempt failed; retrying in 15s (transient mirror/network guard)..." >&2
+            echo "Transient network/mirror error on attempt $attempt; retrying in 15s..." >&2
             sleep 15
           done
       - name: Validate and stage APK
