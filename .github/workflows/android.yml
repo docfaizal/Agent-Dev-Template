@@ -3,7 +3,7 @@ run-name: Android · ${{ (inputs.profile == 'release' || github.ref_type == 'tag
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
     tags: ['v*']
     paths:
       - 'android/**'
@@ -15,6 +15,7 @@ on:
       - 'schema*.json'
       - '.gitattributes'
       - 'LICENSE'
+      - '.github/project.json'
       - '.github/scripts/plan-build.ps1'
       - '.github/workflows/android.yml'
       - '!**/docs/**'
@@ -29,6 +30,14 @@ on:
         type: choice
         options: [development, release]
         default: development
+      sign_release:
+        description: Sign the optimized APK with the android-release-signing environment key
+        type: boolean
+        default: false
+      source_release_run:
+        description: Existing successful Android release run ID to sign without rebuilding
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -50,6 +59,10 @@ jobs:
       pull-requests: read
     outputs:
       android: ${{ steps.plan.outputs.android }}
+      apk_name: ${{ steps.plan.outputs.android_apk_name }}
+      artifact_prefix: ${{ steps.plan.outputs.android_artifact_prefix }}
+      platform: ${{ steps.plan.outputs.android_platform }}
+      build_tools: ${{ steps.plan.outputs.android_build_tools }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -65,13 +78,14 @@ jobs:
   build:
     name: Android build
     needs: plan
-    if: needs.plan.outputs.android == 'true'
+    if: ${{ needs.plan.outputs.android == 'true' && !(inputs.profile == 'release' && inputs.sign_release && inputs.source_release_run != '') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      ANDROID_PLATFORM: 'android-36'
-      ANDROID_BUILD_TOOLS: '35.0.0'
-      APK_NAME: agent-android
+      ANDROID_PLATFORM: ${{ needs.plan.outputs.platform }}
+      ANDROID_BUILD_TOOLS: ${{ needs.plan.outputs.build_tools }}
+      APK_NAME: ${{ needs.plan.outputs.apk_name }}
+      ARTIFACT_PREFIX: ${{ needs.plan.outputs.artifact_prefix }}
     defaults:
       run:
         working-directory: android
@@ -89,7 +103,8 @@ jobs:
         with:
           validate-wrappers: true
           cache-provider: basic
-          cache-read-only: ${{ github.event_name == 'pull_request' || (github.ref != 'refs/heads/rebuild' && (github.ref_type != 'branch' || github.ref_name != github.event.repository.default_branch)) }}
+          # Allow cache writes on default and same-repo branches; keep fork PRs read-only.
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
       - name: Ensure the pinned Android SDK components
         run: |
           if [[ ! -f "$ANDROID_HOME/platforms/$ANDROID_PLATFORM/android.jar" ||
@@ -103,8 +118,17 @@ jobs:
           else
             variant=Debug
           fi
-          ./gradlew --build-cache --no-configuration-cache --console=plain --profile \
-            "assemble$variant" "test${variant}UnitTest" "lint$variant"
+          for attempt in 1 2; do
+            if ./gradlew --build-cache --no-configuration-cache --console=plain --profile \
+              "assemble$variant" "test${variant}UnitTest" "lint$variant"; then
+              exit 0
+            fi
+            if [[ "$attempt" -eq 2 ]]; then
+              exit 1
+            fi
+            echo "Gradle attempt $attempt failed; retrying in 15s (transient mirror/network guard)..." >&2
+            sleep 15
+          done
       - name: Validate and stage APK
         run: |
           signer="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner"
@@ -122,7 +146,7 @@ jobs:
             "$signer" verify "$apk"
             signing=debug-signed
           fi
-          filename="Agent-Android-$signing.apk"
+          filename="$ARTIFACT_PREFIX-$signing.apk"
           cp "$apk" "$RUNNER_TEMP/apk/$filename"
           cp ../LICENSE "$RUNNER_TEMP/apk/"
           cd "$RUNNER_TEMP/apk"
@@ -133,7 +157,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Agent-Android-${{ env.BUILD_MODE }}-${{ github.sha }}
+          name: ${{ env.ARTIFACT_PREFIX }}-${{ env.BUILD_MODE }}-${{ github.sha }}
           path: ${{ runner.temp }}/apk/
           if-no-files-found: error
           retention-days: 7
@@ -146,6 +170,107 @@ jobs:
             android/build/test-results/
             android/build/reports/
           if-no-files-found: warn
+          retention-days: 7
+
+  sign-release:
+    name: Sign and verify release APK
+    needs: [plan, build]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.profile == 'release' && inputs.sign_release && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.source_release_run != '')) }}
+    environment: android-release-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    env:
+      ANDROID_BUILD_TOOLS: ${{ needs.plan.outputs.build_tools }}
+      ARTIFACT_PREFIX: ${{ needs.plan.outputs.artifact_prefix }}
+    steps:
+      - name: Identify the validated unsigned APK
+        id: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RELEASE_RUN: ${{ inputs.source_release_run }}
+        run: |
+          source_run="$GITHUB_RUN_ID"
+          source_sha="$GITHUB_SHA"
+          if [[ -n "$SOURCE_RELEASE_RUN" ]]; then
+            [[ "$SOURCE_RELEASE_RUN" =~ ^[1-9][0-9]*$ ]]
+            source_run="$SOURCE_RELEASE_RUN"
+            metadata=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$source_run")
+            source_sha=$(jq -er --arg repo "$GITHUB_REPOSITORY" '
+              select(.status == "completed" and .conclusion == "success"
+                and .path == ".github/workflows/android.yml" and .head_repository.full_name == $repo
+                and .display_title == ("Android · release · " + .head_sha))
+              | .head_sha' <<< "$metadata")
+          fi
+          [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]]
+          printf 'run_id=%s\nsha=%s\n' "$source_run" "$source_sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '17.0.21+2'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ env.ARTIFACT_PREFIX }}-release-${{ steps.source.outputs.sha }}
+          path: ${{ runner.temp }}/unsigned-apk
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run_id }}
+      - name: Ensure pinned signing tools
+        run: |
+          if [[ ! -x "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner" ||
+                ! -x "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/zipalign" ]]; then
+            sdkmanager --install "build-tools;$ANDROID_BUILD_TOOLS"
+          fi
+      - name: Sign and verify the optimized APK
+        shell: bash
+        env:
+          RELEASE_KEYSTORE: ${{ secrets.ANDROID_RELEASE_KEYSTORE }}
+          RELEASE_PASSWORD: ${{ secrets.ANDROID_RELEASE_PASSWORD }}
+          RELEASE_CERT_SHA256: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          SOURCE_RUN: ${{ steps.source.outputs.run_id }}
+        run: |
+          if [[ -z "$RELEASE_KEYSTORE" || -z "$RELEASE_PASSWORD" || ! "$RELEASE_CERT_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            echo 'The android-release-signing environment is incomplete (needs ANDROID_RELEASE_KEYSTORE, ANDROID_RELEASE_PASSWORD, ANDROID_RELEASE_CERT_SHA256).' >&2
+            exit 1
+          fi
+          tools="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
+          source_dir="$RUNNER_TEMP/unsigned-apk"
+          output_dir="$RUNNER_TEMP/signed-apk"
+          filename="$ARTIFACT_PREFIX-release-signed.apk"
+          mkdir -p "$output_dir"
+          (
+            cd "$source_dir"
+            grep -Fx "commit=$SOURCE_SHA" build.txt
+            grep -Fx 'signing=release-unsigned' build.txt
+            sha256sum --check --strict SHA256SUMS.txt
+          )
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/signing-key.XXXXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$RELEASE_KEYSTORE" | base64 --decode > "$keystore"
+          unset RELEASE_KEYSTORE
+          "$tools/zipalign" -P 16 -f 4 "$source_dir/$ARTIFACT_PREFIX-release-unsigned.apk" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --ks "$keystore" --ks-type PKCS12 \
+            --ks-pass env:RELEASE_PASSWORD --key-pass env:RELEASE_PASSWORD \
+            --out "$output_dir/$filename" "$RUNNER_TEMP/aligned.apk"
+          unset RELEASE_PASSWORD
+          "$tools/zipalign" -c -P 16 4 "$output_dir/$filename"
+          "$tools/apksigner" verify --verbose --print-certs "$output_dir/$filename" | tee "$output_dir/signature.txt"
+          actual_sha=$(awk -F ': ' '$1 == "Signer #1 certificate SHA-256 digest" { print $2 }' "$output_dir/signature.txt")
+          test "$actual_sha" = "$RELEASE_CERT_SHA256"
+          cp "$source_dir/LICENSE" "$output_dir/"
+          cd "$output_dir"
+          printf 'commit=%s\nprofile=release\nsigning=release-signed\nsigner_sha256=%s\nunsigned_run=%s\nsigning_workflow_commit=%s\n' \
+            "$SOURCE_SHA" "$actual_sha" "$SOURCE_RUN" "$GITHUB_SHA" > build.txt
+          sha256sum "$filename" > SHA256SUMS.txt
+      - name: Upload signed release APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT_PREFIX }}-release-signed-${{ steps.source.outputs.sha }}
+          path: ${{ runner.temp }}/signed-apk/
+          if-no-files-found: error
           retention-days: 7
 
   validation:

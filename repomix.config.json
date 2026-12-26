@@ -1,0 +1,51 @@
+{
+  "$schema": "https://repomix.com/schemas/latest/schema.json",
+  "output": {
+    "style": "markdown",
+    "parsableStyle": false,
+    "fileSummary": true,
+    "directoryStructure": true,
+    "removeComments": false,
+    "removeEmptyLines": false,
+    "topFilesLength": 10,
+    "showLineNumbers": false,
+    "copyToClipboard": false,
+    "git": {
+      "sortByChanges": true,
+      "sortByChangesMaxCommits": 20
+    }
+  },
+  "include": [
+    "**/*"
+  ],
+  "ignore": {
+    "useGitignore": true,
+    "useDefaultPatterns": true,
+    "customPatterns": [
+      ".git/**",
+      "Artifacts/**",
+      "**/build/**",
+      "**/target/**",
+      "**/.gradle/**",
+      "**/gradle-wrapper.jar",
+      "**/*.lock",
+      "**/*.lockfile",
+      "**/*.apk",
+      "**/*.aab",
+      "**/*.exe",
+      "**/*.dll",
+      "**/*.p12",
+      "**/*.jks",
+      "**/*.keystore",
+      "**/*.png",
+      "**/*.jpg",
+      "**/*.jpeg",
+      "**/*.webp",
+      "**/*.ico",
+      "repomix-output*"
+    ]
+  },
+  "security": {
+    "enableSecurityCheck": true
+  }
+}

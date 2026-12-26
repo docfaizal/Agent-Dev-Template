@@ -5,7 +5,7 @@ param(
     [string] $Commit,
 
     [Parameter(Mandatory)]
-    [ValidateSet('windows.yml', 'android.yml')]
+    [ValidateSet('windows.yml', 'android.yml', 'repomix.yml')]
     [string] $Workflow,
 
     [string] $Repository,
@@ -89,22 +89,26 @@ if ($run.conclusion -ne 'success') {
 $artifactJson = gh api --paginate --slurp "repos/$Repository/actions/runs/$RunId/artifacts?per_page=100"
 if ($LASTEXITCODE) { throw "Could not list artifacts for run $RunId." }
 $pages = $artifactJson | ConvertFrom-Json -NoEnumerate
-$buildDir = if ($Workflow -eq 'windows.yml') { 'Windows' } else { 'Android' }
+$buildDir = switch ($Workflow) {
+    'windows.yml' { 'Windows' }
+    'android.yml' { 'Android' }
+    'repomix.yml' { 'Repomix' }
+}
 $downloadCount = 0
 foreach ($page in $pages) {
     foreach ($artifact in $page.artifacts) {
         if ($artifact.expired -or -not $artifact.name.EndsWith("-$Commit", [StringComparison]::Ordinal)) { continue }
-        # Reruns may retain artifacts from earlier attempts. The successful upload step
-        # must be in the current attempt, and the artifact must have been created after it started.
         $report = $artifact.name.StartsWith('Build-Test-Reports-', [StringComparison]::Ordinal)
-        $upload = if ($report -and $Workflow -eq 'windows.yml') {
+        $upload = if ($Workflow -eq 'repomix.yml') {
+            'Upload Repomix context packs'
+        } elseif ($report -and $Workflow -eq 'windows.yml') {
             'Upload Windows test reports'
         } elseif ($report) {
             'Upload Android test, lint and timing reports'
-        } elseif ($artifact.name.StartsWith('Python-CLI-Wheel-', [StringComparison]::Ordinal)) {
-            'Upload Python wheel'
         } elseif ($Workflow -eq 'windows.yml') {
             'Upload portable Windows build'
+        } elseif ($artifact.name -match '-release-signed-') {
+            'Upload signed release APK'
         } else {
             'Upload APK'
         }

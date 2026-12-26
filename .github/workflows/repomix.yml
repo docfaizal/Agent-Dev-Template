@@ -1,0 +1,68 @@
+name: Repomix
+run-name: Repomix · ${{ github.sha }}
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'Artifacts/**'
+      - 'STATUS.md'
+  workflow_dispatch:
+    inputs:
+      style:
+        description: Output format for web chat planning (Gemini Web / Claude Web)
+        type: choice
+        options: [markdown, xml, plain]
+        default: markdown
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pack:
+    name: Generate Repomix context packs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 20
+      - name: Detect components and style
+        id: plan
+        shell: pwsh
+        run: ./.github/scripts/plan-build.ps1 -Workflow repomix.yml
+      - name: Pack full and per-component bundles
+        shell: bash
+        env:
+          INPUT_STYLE: ${{ inputs.style }}
+          DEFAULT_STYLE: ${{ steps.plan.outputs.repomix_style }}
+          PROJECT_SLUG: ${{ steps.plan.outputs.project_slug }}
+          HAS_ANDROID: ${{ steps.plan.outputs.has_android }}
+          HAS_RUST: ${{ steps.plan.outputs.has_rust }}
+        run: |
+          style="${INPUT_STYLE:-$DEFAULT_STYLE}"
+          ext=md
+          [[ "$style" == xml ]] && ext=xml
+          [[ "$style" == plain ]] && ext=txt
+          out="$RUNNER_TEMP/repomix"
+          mkdir -p "$out"
+          npx --yes repomix@1.19.0 --config repomix.config.json --style "$style" --output "$out/$PROJECT_SLUG-full.$ext"
+          if [[ "$HAS_ANDROID" == true ]]; then
+            npx --yes repomix@1.19.0 --config repomix.config.json --style "$style" --include "android/**,AGENTS.md,README.md,STATUS.md,.github/project.json,.github/workflows/android.yml" --output "$out/$PROJECT_SLUG-android.$ext"
+          fi
+          if [[ "$HAS_RUST" == true ]]; then
+            npx --yes repomix@1.19.0 --config repomix.config.json --style "$style" --include "desktop/**,AGENTS.md,README.md,STATUS.md,.github/project.json,.github/workflows/windows.yml" --output "$out/$PROJECT_SLUG-desktop.$ext"
+          fi
+          ls -lh "$out"
+      - name: Upload Repomix context packs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Repomix-${{ steps.plan.outputs.project_slug }}-${{ github.sha }}
+          path: ${{ runner.temp }}/repomix/
+          if-no-files-found: error
+          retention-days: 7

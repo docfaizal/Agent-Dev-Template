@@ -9,18 +9,6 @@ local.properties
 *.p12
 *.log
 
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-.venv/
-venv/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.coverage
-dist/
-
 # Android and editors
 build/
 .gradle/
@@ -32,6 +20,7 @@ build/
 Thumbs.db
 .DS_Store
 
-# Local cloud build downloads and Rust output
+# Local cloud build downloads, Rust output, and Repomix bundles
 /Artifacts/
 /desktop/native/target/
+repomix-output*

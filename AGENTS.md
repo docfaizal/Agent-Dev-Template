@@ -1,25 +1,45 @@
 # Agent instructions
 
-- Read STATUS.md and check recent commits and GitHub Actions before picking up an unfinished task.
-- Prefer simple native APIs, proven tools and minimal dependencies. Keep memory and concurrency bounded.
-- Keep commits small and focused. Update STATUS.md after meaningful work with the result and next task.
-- Keep instructions and build steps portable across Codex, Antigravity, OpenCode and other agents.
-- Keep private data, credentials and sensitive logs out of commits and CI. Ask for explicit authorization before destructive device actions.
-- GitHub is the source of truth. Push completed work and check CI before handing off.
+- Read `STATUS.md` and check recent commits and GitHub Actions before starting work.
+- Prefer simple native APIs, proven tools, minimal dependencies, and zero runtime bloat. Keep memory and concurrency bounded.
+- Keep commits small and focused. Update `STATUS.md` after meaningful milestones.
+- Keep instructions and build steps portable across Codex, Antigravity, OpenCode, and web chat planners (Gemini Web / Claude Web via Repomix).
+- Never commit private data, signing keys, credentials, or sensitive device logs. Ask for explicit confirmation before destructive device actions.
+- GitHub is the source of truth. Push completed work and verify CI runs on the exact pushed commit SHA before handing off.
 
-## Cloud-first build policy
+## Cloud-first build policy (zero local bloat)
 
-- This Windows computer is a development terminal and a physical-device test environment. Use standard GitHub-hosted Actions runners for all compilation, dependency resolution, formatting checks, lint and automated tests. Never register this computer as a self-hosted runner.
-- Do not install Rustup, a Rust compiler, Cargo, Visual Studio, MSVC Build Tools, additional Windows SDKs, a Java JDK, a Kotlin compiler, Gradle, the Android SDK or NDK, Android Studio, Android emulators, Docker, WSL or any unnecessary toolchain locally. Node.js, Python and any other heavyweight tool require explicit authorization. This does not restrict pinned tools on hosted runners.
-- Never silently install software through Winget, Scoop, Chocolatey or any other package manager. Do not uninstall existing software without permission.
-- Keep the local setup to Git, GitHub CLI, ADB Platform Tools, coding agents, source code, generated EXEs and APKs, and essential lightweight runtime debugging tools. Physical-device testing is allowed. Obtain authorization before launching a downloaded build or installing an APK on the local device.
-- Use pinned action commit SHAs, toolchains and dependency lockfiles. Keep CI tokens read-only where possible and never expose tokens, credentials, signing keys, private files or sensitive ADB logs. Use ordinary hosted runners and trusted caches. Only the default branch and the repository-owned `rebuild` branch may write build caches.
+- This Windows computer is strictly an editor, Git/GitHub CLI terminal, and physical-device test bench. Run **all** compilation, dependency resolution, formatting checks, linting, tests, and Repomix bundling on GitHub-hosted Actions runners. Never register this PC as a self-hosted runner.
+- Do **not** install Rustup, Rust/Cargo, Visual Studio, MSVC Build Tools, extra Windows SDKs, JDKs, Kotlin, Gradle, Android SDK/NDK, Android Studio, emulators, Docker, WSL, or Node.js/npm locally.
+- Never silently install or uninstall software via Winget, Scoop, Chocolatey, or other package managers.
+- Keep the local setup to Git, GitHub CLI (`gh`), ADB Platform Tools, coding agents, source code, and downloaded EXEs/APKs. Ask before installing an APK or launching a downloaded EXE on the device.
 
-## Workflows and artifacts
+## Dynamic project configuration
 
-- `windows.yml` on Windows runs the pinned Rust toolchain in `desktop/native` when present. It uses `cargo fetch --locked`, `cargo fmt --all -- --check`, `cargo clippy --locked`, `cargo test --locked` and `cargo build --locked` for `x86_64-pc-windows-msvc`. The existing Python wheel and installed CLI tests run in the same workflow on Windows and Ubuntu when the Python project is present.
-- `android.yml` on Ubuntu validates the committed Gradle wrapper and runs `./gradlew --build-cache --no-configuration-cache --profile assembleDebug testDebugUnitTest lintDebug` from `android`. Release mode uses the equivalent Release tasks with R8. The signed debug APK and unsigned release APK carry explicit labels. Run emulator tests only when requested or required for a release.
-- Default-branch pushes build the affected component. Pull requests use path-aware jobs with stable `Windows validation` and `Android validation` checks. If branch protection is enabled, require those checks and keep the component jobs optional. Builds use development mode by default. Select `profile=release` on manual dispatch or push a `v*` release tag for optimized builds and SHA-256 checksums. Use release artifacts for application benchmarks.
-- Commit and push each milestone. Use `gh run list --workflow <file> --commit <full-sha>` to locate runs. Before dispatching, check for a matching run already queued or in progress. New workflows can be validated on push before manual dispatch is available on the default branch. Monitor the exact run with `gh run watch`. Retrieve failed-step logs, fix the issue and rerun only the affected workflow.
-- From the current work directory, call `& <repo>/.github/scripts/Get-BuildArtifacts.ps1 -Repository <owner/repo> -Commit <full-sha> -Workflow <file> -RunId <id>`. The script verifies the SHA, watches the run and stores outputs in `Artifacts/Windows`, `Artifacts/Android` and `Artifacts/Logs`, with repository, full SHA, run ID and attempt directories. Use the intended run ID when development and release share a SHA. Keep experimental artifacts for seven days and promote selected stable builds through GitHub Releases.
-- Record CI timings from the GitHub job steps and Gradle profile reports. Compare cold and warm runs of the same commit, profile and runner. Include dependency resolution, compilation, tests, cache restore/save, artifact upload and total runner time. Keep caches that provide measurable value. Validate compatibility before enabling Gradle configuration caching or adding more complex build tooling.
+- Optional `.github/project.json` overrides auto-detected names (`name`, `android.artifactPrefix`, `android.platform`, `android.buildToolsVersion`, `windows.binaryName`, `windows.artifactPrefix`, `repomix.style`). If left empty, `.github/scripts/plan-build.ps1` infers everything from `android/settings.gradle.kts`, `desktop/native/Cargo.toml`, and the GitHub repository name.
+- Both `android.yml` and `windows.yml` auto-skip any component whose manifest is missing.
+
+## Workflows and anti-429 policy
+
+- **`android.yml` (Ubuntu):**
+  - `android/settings.gradle.kts` uses Google's read-only GCS Maven Central mirror (`https://maven-central.storage-download.googleapis.com/maven2/`) **first** and filters `google()` and `gradlePluginPortal()` by group/module content. This prevents shared CI runner HTTP 429 errors and prevents `plugins.gradle.org` redirects back to `repo.maven.apache.org`.
+  - Keep `gradle.lockfile` strict (`LockMode.STRICT`). When adding GitHub-hosted libs (e.g. `topjohnwu/libsu`), enable JitPack with `content { includeGroup("com.github.topjohnwu.libsu") }`.
+  - Same-repo branches and the default branch may write Gradle caches; PRs from forks stay read-only.
+  - Release signing uses the `android-release-signing` GitHub Environment with standard names: `ANDROID_RELEASE_KEYSTORE` (base64 PKCS12), `ANDROID_RELEASE_PASSWORD`, and variable `ANDROID_RELEASE_CERT_SHA256`. Dispatch `profile=release` with `sign_release=true` (and optional `source_release_run` to sign an existing unsigned build without recompiling).
+- **`windows.yml` (Windows x64):**
+  - Activates when `desktop/native/Cargo.toml` exists. Uses `Swatinem/rust-cache` (writable on default and same-repo branches), `cargo fetch --locked`, `cargo fmt --all -- --check`, `cargo clippy --locked --offline -D warnings`, `cargo test --locked --offline`, and `cargo build --locked --offline` for `x86_64-pc-windows-msvc`.
+  - See [docs/RUST_DESKTOP_GUIDE.md](docs/RUST_DESKTOP_GUIDE.md) for choosing between `egui`, `gpui`, `Slint`, and `windows-rs`.
+- **`repomix.yml` (Ubuntu):**
+  - Generates downloadable Markdown/XML context packs (`full`, `android`, `desktop`) on `main` pushes and manual dispatch with zero local Node/npm installation. Attach these packs in Gemini Web / Claude Web for architecture planning.
+
+## Locating runs and downloading artifacts
+
+- Push changes, then find the exact run with `gh run list --workflow <file> --commit <full-sha>`. Watch with `gh run watch <id> --exit-status`.
+- Download outputs cleanly into `Artifacts/Windows`, `Artifacts/Android`, `Artifacts/Repomix`, and `Artifacts/Logs`:
+
+```powershell
+& .\.github\scripts\Get-BuildArtifacts.ps1 `
+  -Repository <owner/repo> `
+  -Commit <full-sha> `
+  -Workflow android.yml   # or windows.yml | repomix.yml
+```
